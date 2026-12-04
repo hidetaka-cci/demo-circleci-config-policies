@@ -1,33 +1,43 @@
 version: 2.1
 
+parameters:
+  run-policy-tests:
+    type: boolean
+    default: false
+  run-policy-push:
+    type: boolean
+    default: false
+
 orbs:
   circleci-cli: circleci/circleci-cli@0.1.9
+  slack: circleci/slack@5.0
 
 workflows:
   main-workflow:
+    when: << pipeline.parameters.run-policy-tests >>
     jobs:
       - test-policy-bundle:
           context: circleci-hidetaka-pat
       - diff-policy-bundle:
-          context: circleci-hidetaka-pat
+          context:
+            - circleci-hidetaka-pat
+            - private-slack
           requires:
             - test-policy-bundle
           filters:
             branches:
               ignore: main
       - push-policy-bundle:
-          context: circleci-hidetaka-pat
+          context:
+            - circleci-hidetaka-pat
+            - private-slack
           requires:
             - test-policy-bundle
           filters:
             branches:
               only: main
-      - log-policy-deployment:
-          requires:
-            - push-policy-bundle
-          filters:
-            branches:
-              only: main
+          when: << pipeline.parameters.run-policy-push >>
+      # log は push ジョブに統合（halt 時は実行されない）
 
 jobs:
   # すべてのブランチで実行: ポリシーのテスト
@@ -49,24 +59,99 @@ jobs:
       - run:
           name: Diff policy bundle
           command: circleci policy diff ./config-policies --owner-id $CIRCLECI_ORG_ID
+      - slack/notify:
+          event: pass
+          custom: |
+            {
+              "blocks": [
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "plain_text",
+                      "text": "*Policy diff:* succeeded",
+                      "emoji": true
+                    }
+                  ]
+                }
+              ]
+            }
+      - when:
+          condition: on_fail
+          steps:
+            - slack/notify:
+                event: fail
+                custom: |
+                  {
+                    "blocks": [
+                      {
+                        "type": "section",
+                        "fields": [
+                          {
+                            "type": "plain_text",
+                            "text": "*Policy diff:* failed",
+                            "emoji": true
+                          }
+                        ]
+                      }
+                    ]
+                  }
 
-  # main ブランチのみ: ポリシーを組織に push
+  # main のみ: dry-run でリモートと同一なら halt、さもなくば push → Slack → Deploy Marker
   push-policy-bundle:
     executor: circleci-cli/default
     resource_class: small
     steps:
       - checkout
       - run:
+          name: Skip push when remote bundle already matches (policy diff dry-run)
+          command: |
+            set -euo pipefail
+            circleci policy diff ./config-policies --owner-id "${CIRCLECI_ORG_ID}" > /tmp/policy_bundle_diff.json
+            if python3 .circleci/scripts/policy_bundle_noop.py /tmp/policy_bundle_diff.json; then
+              echo "Remote policy bundle already matches; skipping push and deployment log."
+              circleci step halt
+            fi
+      - run:
           name: Push policy bundle
           command: circleci policy push ./config-policies --no-prompt --owner-id $CIRCLECI_ORG_ID
-
-  # main ブランチのみ: push 成功後に Deploy Marker を記録
-  # Environment CLI (circleci-agent) が必要なため cimg/base を使用
-  log-policy-deployment:
-    docker:
-      - image: cimg/base:current
-    resource_class: small
-    steps:
+      - slack/notify:
+          event: pass
+          custom: |
+            {
+              "blocks": [
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "plain_text",
+                      "text": "*Policy push:* succeeded",
+                      "emoji": true
+                    }
+                  ]
+                }
+              ]
+            }
+      - when:
+          condition: on_fail
+          steps:
+            - slack/notify:
+                event: fail
+                custom: |
+                  {
+                    "blocks": [
+                      {
+                        "type": "section",
+                        "fields": [
+                          {
+                            "type": "plain_text",
+                            "text": "*Policy push:* failed",
+                            "emoji": true
+                          }
+                        ]
+                      }
+                    ]
+                  }
       - run:
           name: Plan policy deployment
           command: |
