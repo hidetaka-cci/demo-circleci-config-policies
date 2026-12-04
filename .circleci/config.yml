@@ -1,12 +1,17 @@
+# Setup workflow: path-filtering で policy 無関係の変更では policy パイプラインを続行しない。
+# Project Settings で「Enable dynamic config using setup workflows」が必要。
 version: 2.1
-jobs:
-  hello:
-    docker:
-      - image: cimg/base:2024.01    # ← ここが違反
-    steps:
-      - checkout
-      - run: echo "Hello"
+setup: true
+orbs:
+  path-filtering: circleci/path-filtering@3.0.0
+
 workflows:
-  main:
+  setup:
     jobs:
-      - hello
+      - path-filtering/filter:
+          base-revision: main
+          config-path: .circleci/test_config.yml
+          mapping: |
+            ^config-policies/.* run-policy-tests true
+            ^\.circleci/.* run-policy-tests true
+            ^config-policies/.*\.rego run-policy-push true
